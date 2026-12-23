@@ -167,10 +167,25 @@ nav.tabs a[aria-current=page] svg{stroke:var(--court)}
     <div class="card">
       <h3>Where the shots hit the net</h3>
       <svg class="netmap" id="t-map" role="img" aria-label="Impact points on the net"></svg>
-      <table style="margin-top:10px"><thead><tr><th>#</th><th class="n">Speed (mph)</th><th>Target</th></tr></thead><tbody id="t-rows"></tbody></table>
+      <table style="margin-top:10px"><thead><tr><th>#</th><th class="n">Speed (mph)</th><th class="n">Spin (rpm)</th><th>Target</th></tr></thead><tbody id="t-rows"></tbody></table>
+    </div>
+    <div class="card" style="display:grid;gap:10px">
+      <h3>Spin (RPM)</h3>
+      <p class="small mute" style="margin:0">Open a slow-motion clip, pause on a shot, and follow a mark on the ball (the logo, or a line drawn with a marker) through one turn. Tap the ball on the video to move the close-up.</p>
+      <canvas id="r-zoom" width="480" height="300" style="width:100%;border-radius:12px;background:#0c2547;display:block" role="img" aria-label="Close-up of the ball"></canvas>
+      <div class="manual">
+        <button class="ghost" data-step="-10" aria-label="Back 10 frames">−10</button><button class="ghost" data-step="-1" aria-label="Back 1 frame">−1</button><button class="ghost" data-step="1" aria-label="Forward 1 frame">+1</button><button class="ghost" data-step="10" aria-label="Forward 10 frames">+10</button>
+      </div>
+      <div class="row"><button class="ghost" id="r-play">Play / pause</button><button id="r-a">Mark start</button><button id="r-b">Mark end</button></div>
+      <div class="row">
+        <label class="f">Turns between marks<select id="r-turns"><option value="0.25">¼ turn</option><option value="0.5">½ turn</option><option value="1" selected>1 turn</option><option value="2">2 turns</option><option value="3">3 turns</option></select></label>
+        <label class="f">Spin type<select id="r-kind"><option>Topspin</option><option>Backspin</option><option>Sidespin</option></select></label>
+      </div>
+      <div class="board" aria-live="polite" style="gap:4px"><div class="val" id="r-rpm">–</div><div class="lab" id="r-info">Mark a start and an end frame</div></div>
+      <button class="go" id="r-save" disabled>Save spin reading</button>
     </div>
     <details class="note"><summary>How accurate is this?</summary>
-      <p>Speed comes from how far the ball moves between video frames, scaled by your A–B measurement. It's most accurate when the phone looks at the ball's path from the side, and when you film in slow motion (Android's 120 or 240 fps slow-mo mode) and open the clip here with the matching slow-motion setting. Filming from behind the hitter makes speeds read low. Spin isn't measured.</p>
+      <p>Speed comes from how far the ball moves between video frames, scaled by your A–B measurement. It's most accurate when the phone looks at the ball's path from the side, and when you film in slow motion (Android's 120 or 240 fps slow-mo mode) and open the clip here with the matching slow-motion setting. Filming from behind the hitter makes speeds read low.</p><p>Spin needs a 240 fps clip with the ball large and sharp in the frame, in bright light. The ± figure covers being one frame off with your marks. If the clip looks slowed down in this app, choose the matching slow-motion setting; if it plays at normal speed, leave it on Normal. The wrong setting makes both speed and spin wrong by 4 or 8 times.</p>
     </details>
   </div>
 </section>
@@ -308,7 +323,7 @@ let stream=null,src=null,vfc=null,fileURL=null;
 function stopSrc(){if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
   if(vfc!=null&&vid.cancelVideoFrameCallback)vid.cancelVideoFrameCallback(vfc);vfc=null;
   vid.pause();vid.removeAttribute('src');vid.srcObject=null;if(fileURL){URL.revokeObjectURL(fileURL);fileURL=null}
-  src=null;prevLum=null;$('#stage-empty').hidden=false;drawOverlay();}
+  src=null;prevLum=null;fdt=0;curT=0;resetSpin();$('#stage-empty').hidden=false;drawOverlay();}
 async function startCam(){stopSrc();
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){toast('Live camera isn’t available in this viewer. Record a clip with your camera app and use Open video, or install the hosted version.');return}
   try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},frameRate:{ideal:120},width:{ideal:1280}}});
@@ -330,13 +345,14 @@ function ready(){AR=(vid.videoWidth||16)/(vid.videoHeight||9);$('#stage').style.
 function schedule(){if(vid.requestVideoFrameCallback)vfc=vid.requestVideoFrameCallback(tick);else requestAnimationFrame(n=>tick(n,null))}
 function tick(now,meta){if(!src)return;
   const t=src==='file'?(meta?meta.mediaTime:vid.currentTime)/(+S.slow||1):now/1000;
-  const b=detect();lastBall=b;
-  if(active())feed(b,t);
-  drawOverlay();schedule();}
+  if(src==='file'){const m=meta?meta.mediaTime:vid.currentTime,d=m-curT;if(!vid.paused&&d>.001&&(!fdt||d<fdt))fdt=d;curT=m}
+  const b=detect();lastBall=b;if(b)zoomC={x:b.x,y:b.y};
+  if(active()&&!(src==='file'&&vid.paused))feed(b,t);
+  drawOverlay();if(mode==='track')drawZoom();schedule();}
 const active=()=>(mode==='play'&&game.on)||(mode==='track'&&track.on);
 
 /* ---------- ball detection: colour + motion, largest blob ---------- */
-let lastBall=null;
+let lastBall=null,curT=0,fdt=0,zoomC={x:.5,y:.5};
 function detect(){if(!vid.videoWidth||!mask)return null;
   try{px.drawImage(vid,0,0,PW,PH)}catch(e){return null}
   const d=px.getImageData(0,0,PW,PH).data,n=PW*PH,sMin=.72-S.sens/250,orange=S.ball==='orange',first=!prevLum;
@@ -395,7 +411,7 @@ const mc=document.createElement('canvas'),mx=mc.getContext('2d');
 let drag=null;
 function norm(e){const r=ov.getBoundingClientRect();return{x:Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)),y:Math.min(1,Math.max(0,(e.clientY-r.top)/r.height))}}
 ov.addEventListener('pointerdown',e=>{if(!src)return;const p=norm(e);const hs=mode==='play'?S.targets:[S.calib.a,S.calib.b];
-  let best=null,bd=.12;hs.forEach(h=>{const d=dist(p,h);if(d<bd){bd=d;best=h}});if(best){drag=best;ov.setPointerCapture(e.pointerId);e.preventDefault()}});
+  let best=null,bd=.12;hs.forEach(h=>{const d=dist(p,h);if(d<bd){bd=d;best=h}});if(best){drag=best;ov.setPointerCapture(e.pointerId);e.preventDefault()}else if(mode==='track'){zoomC=p;drawZoom()}});
 ov.addEventListener('pointermove',e=>{if(!drag)return;const p=norm(e);drag.x=p.x;drag.y=p.y;drawOverlay()});
 const endDrag=()=>{if(drag){drag=null;save();drawOverlay();if(mode==='track')renderTrack()}};
 ov.addEventListener('pointerup',endDrag);ov.addEventListener('pointercancel',endDrag);
@@ -405,7 +421,7 @@ window.addEventListener('resize',()=>drawOverlay());
 $('#s-ball').value=S.ball;$('#s-sens').value=S.sens;$('#s-slow').value=String(S.slow);$('#s-size').value=S.tsize;$('#s-mask').checked=!!S.mask;$('#c-ft').value=S.calib.ft;
 $('#s-ball').addEventListener('change',e=>{S.ball=e.target.value;save()});
 $('#s-sens').addEventListener('input',e=>{S.sens=+e.target.value;save()});
-$('#s-slow').addEventListener('change',e=>{S.slow=+e.target.value;save()});
+$('#s-slow').addEventListener('change',e=>{S.slow=+e.target.value;save();renderSpin()});
 $('#s-size').addEventListener('input',e=>{S.tsize=+e.target.value;save();drawOverlay()});
 $('#s-mask').addEventListener('change',e=>{S.mask=e.target.checked;save();drawOverlay()});
 $('#c-ft').addEventListener('change',e=>{const v=+e.target.value;if(v>0){S.calib.ft=v;save();drawOverlay()}});
@@ -440,11 +456,11 @@ function endGame(){flushShot();const n=game.shots.length;if(!n){game.on=false;re
 
 /* ---------- shot tracking ---------- */
 const track={on:false,shots:[]};
-function trackShot(a){track.shots.push({mph:a.mph,imp:a.imp});beep(660,.12);renderTrack()}
+function trackShot(a){track.shots.push({mph:a.mph,imp:a.imp,t0:a.pts[0].t,t1:a.pts[a.pts.length-1].t});beep(660,.12);renderTrack()}
 function renderTrack(){const sh=track.shots,sp=sh.map(s=>s.mph).filter(v=>v>0);
   $('#t-count').textContent=sh.length;$('#t-last').textContent=sh.length?Math.round(sh[sh.length-1].mph):'–';
   $('#t-top').textContent=sp.length?Math.round(Math.max(...sp)):'–';$('#t-avg').textContent=sp.length?Math.round(sp.reduce((a,b)=>a+b,0)/sp.length):'–';
-  $('#t-rows').innerHTML=sh.slice().reverse().map((s,i)=>{const ti=targetAt(s.imp);return`<tr><td>${sh.length-i}</td><td class="n">${Math.round(s.mph)}</td><td>${ti>=0?TL[ti]:'–'}</td></tr>`}).join('')||'<tr><td colspan="3" class="mute">No shots yet. Start a session and hit.</td></tr>';
+  $('#t-rows').innerHTML=sh.slice().reverse().map((s,i)=>{const ti=targetAt(s.imp);return`<tr><td>${sh.length-i}</td><td class="n">${Math.round(s.mph)}</td><td class="n">${s.rpm?s.rpm.toLocaleString():'–'}</td><td>${ti>=0?TL[ti]:'–'}</td></tr>`}).join('')||'<tr><td colspan="4" class="mute">No shots yet. Start a session and hit.</td></tr>';
   const W=160,H=Math.round(160/AR);const m=$('#t-map');m.setAttribute('viewBox',`0 0 ${W} ${H}`);
   m.innerHTML=`<rect x="${W*.08}" y="${H*.15}" width="${W*.84}" height="${H*.62}" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="1"/>`+
     S.targets.map((t,i)=>`<circle cx="${t.x*W}" cy="${t.y*H}" r="${R()*H}" fill="rgba(214,240,31,.15)" stroke="#d6f01f" stroke-width="1"/><text x="${t.x*W}" y="${t.y*H-R()*H-3}" fill="#fff" font-size="7" text-anchor="middle" font-family="Barlow">${TL[i]}</text>`).join('')+
@@ -456,6 +472,38 @@ $('#t-end').addEventListener('click',()=>{flushShot();track.on=false;const sp=tr
     top:sp.length?Math.round(Math.max(...sp)):0,avg:sp.length?Math.round(sp.reduce((a,b)=>a+b,0)/sp.length):0});save();toast(`Saved to ${player(S.current).name}'s log`)}
   if(src==='file')vid.pause();renderTrack()});
 $('#t-clear').addEventListener('click',()=>{track.shots=[];renderTrack()});
+
+/* ---------- spin: frame-by-frame RPM ---------- */
+const spin={a:null,b:null};
+const zc=$('#r-zoom'),zx=zc.getContext('2d');
+function drawZoom(){zx.fillStyle='#0c2547';zx.fillRect(0,0,zc.width,zc.height);if(!src||!vid.videoWidth)return;
+  const vw=vid.videoWidth,vh=vid.videoHeight,w=vw/6,h=w*zc.height/zc.width;
+  try{zx.drawImage(vid,zoomC.x*vw-w/2,zoomC.y*vh-h/2,w,h,0,0,zc.width,zc.height)}catch(e){}}
+function resetSpin(){spin.a=spin.b=null;renderSpin();drawZoom()}
+function calcSpin(){if(spin.a===null||spin.b===null)return null;const dt=Math.abs(spin.b-spin.a)/(+S.slow||1);if(dt<1e-5)return null;
+  const frames=fdt?Math.round(Math.abs(spin.b-spin.a)/fdt):0,rpm=+$('#r-turns').value/dt*60;return{rpm:Math.round(rpm/10)*10,frames,err:frames?Math.round(rpm/frames/10)*10:0}}
+function renderSpin(){const r=calcSpin(),fps=fdt?Math.round((+S.slow||1)/fdt):0,f=fps?` · clip is about ${fps} fps`:'';
+  $('#r-rpm').textContent=r?r.rpm.toLocaleString():'–';$('#r-save').disabled=!r||r.rpm>8000;
+  $('#r-info').textContent=!r?(spin.a!==null?'Start marked. Step to the end of the turn, then Mark end.':'Mark a start and an end frame')+f:
+    r.rpm>8000?'That is faster than a tennis ball spins. Check the marks and Video speed.':
+    `rpm · ± ${r.err.toLocaleString()} · ${r.frames} frames${f}${r.frames<4?'. Too few frames to trust; use a 240 fps clip or more turns.':''}`}
+const needFile=()=>{if(src==='file')return true;toast('Open a recorded clip first. Spin can\u2019t be read from the live camera.');return false};
+let probing=false;
+async function probe(){if(fdt||probing)return;probing=true;const on=track.on;track.on=false;const back=curT||vid.currentTime,at=Math.min(back,Math.max(0,(vid.duration||1)-.5));
+  try{vid.currentTime=at;vid.playbackRate=.25;await vid.play();const end=Date.now()+2500;let n=0,l=curT;
+    while(Date.now()<end&&n<10){await new Promise(q=>setTimeout(q,20));if(curT!==l){l=curT;n++}}}catch(e){}
+  vid.pause();if(!fdt)fdt=1/30;await new Promise(q=>setTimeout(q,60));curT=back;vid.currentTime=back+fdt/2;track.on=on;probing=false;renderSpin()}
+async function step(n){if(!needFile()||probing)return;vid.pause();await probe();
+  const t=Math.max(0,Math.min((vid.duration||1e9)-.001,curT+n*fdt+fdt/2));curT=Math.max(0,curT+n*fdt);vid.currentTime=t}
+$$('[data-step]').forEach(b=>b.addEventListener('click',()=>step(+b.dataset.step)));
+$('#r-play').addEventListener('click',()=>{if(!needFile())return;if(vid.paused){vid.playbackRate=.5;vid.play().catch(()=>{})}else vid.pause()});
+$('#r-a').addEventListener('click',async()=>{if(!needFile())return;vid.pause();await probe();spin.a=curT;spin.b=null;renderSpin()});
+$('#r-b').addEventListener('click',()=>{if(!needFile())return;vid.pause();if(spin.a===null){toast('Mark the start frame first.');return}spin.b=curT;renderSpin()});
+$('#r-turns').addEventListener('change',renderSpin);
+$('#r-save').addEventListener('click',()=>{const r=calcSpin();if(!r)return;const kind=$('#r-kind').value,m=(spin.a+spin.b)/2/(+S.slow||1);
+  const hit=track.shots.find(s=>m>=s.t0-.15&&m<=s.t1+.15);if(hit)hit.rpm=r.rpm;
+  S.sessions.push({id:uid(),pid:S.current,date:new Date().toISOString(),type:'spin',rpm:r.rpm,spin:kind});save();
+  toast(`${r.rpm.toLocaleString()} rpm saved to ${player(S.current).name}'s log`);spin.a=spin.b=null;renderSpin();renderTrack()});
 
 /* ---------- drills ---------- */
 const CATS=['All','Groundstrokes','Serve','Net','Footwork','Solo net'];
@@ -483,13 +531,13 @@ $('#d-list').addEventListener('click',e=>{const b=e.target.closest('[data-log]')
 
 /* ---------- log ---------- */
 const fmtD=iso=>new Date(iso).toLocaleDateString(undefined,{month:'short',day:'numeric'});
-function what(s){return s.type==='game'?'Target game':s.type==='track'?'Shot tracking':s.type==='drill'?s.drill:s.kind||'Session'}
-function result(s){return s.type==='game'?`${s.score} pts · ${s.hits}/${s.shots}`:s.type==='track'?`top ${s.top} mph`:`${s.mins||0} min`}
+function what(s){return s.type==='game'?'Target game':s.type==='track'?'Shot tracking':s.type==='spin'?'Spin reading':s.type==='drill'?s.drill:s.kind||'Session'}
+function result(s){return s.type==='game'?`${s.score} pts · ${s.hits}/${s.shots}`:s.type==='track'?`top ${s.top} mph`:s.type==='spin'?`${(+s.rpm||0).toLocaleString()} rpm ${String(s.spin||'').toLowerCase()}`:`${s.mins||0} min`}
 const mins=s=>s.mins||(s.type==='game'?5:s.type==='track'?Math.max(5,Math.round((s.shots||0)/4)):0);
 function renderLog(){const mine=S.sessions.filter(s=>s.pid===S.current),games=mine.filter(s=>s.type==='game'),tr=mine.filter(s=>s.type==='track');
   const last5=games.slice(-5),avg=last5.length?Math.round(last5.reduce((a,s)=>a+s.score,0)/last5.length):'–';
   const now=new Date(),inMonth=s=>{const d=new Date(s.date);return d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear()};
-  const stats=[['Best game',games.length?Math.max(...games.map(s=>s.score)):'–'],['Average, last 5 games',avg],['Top speed (mph)',tr.length?Math.max(...tr.map(s=>s.top)):'–'],['Minutes this month',mine.filter(inMonth).reduce((a,s)=>a+mins(s),0)]];
+  const stats=[['Best game',games.length?Math.max(...games.map(s=>s.score)):'–'],['Average, last 5 games',avg],['Top speed (mph)',tr.length?Math.max(...tr.map(s=>s.top)):'–'],['Highest spin (rpm)',mine.some(s=>s.type==='spin')?Math.max(...mine.filter(s=>s.type==='spin').map(s=>+s.rpm||0)).toLocaleString():'–'],['Minutes this month',mine.filter(inMonth).reduce((a,s)=>a+mins(s),0)]];
   $('#l-stats').innerHTML=stats.map(([l,v])=>`<div class="stat"><div class="small mute">${esc(l)}</div><div class="num">${esc(v)}</div></div>`).join('');
   const g=games.slice(-12),mx=Math.max(50,...g.map(s=>s.score));
   $('#l-bars').innerHTML=g.map(s=>`<div style="height:${Math.max(2,s.score/mx*100)}%" title="${esc(fmtD(s.date))}"><b>${s.score}</b></div>`).join('');
